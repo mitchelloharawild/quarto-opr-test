@@ -1,19 +1,29 @@
 ---
-title: "A small paper for testing quarto-reviewer"
+title: "A small paper for testing quarto-opr"
 author: "Example Author"
-date: 2026-12-02
+date: 2026-12-10
 format: html
 ---
 
 ## Introduction
 
-This document exists to exercise the reviewer extension. Render it with
-`quarto render` from this folder (after linking the extension, see the
-README) and open `paper.html` with `?review=1`.
+This document exists to exercise the opr extension. Preview it with
+`quarto preview index.qmd --port 8000` from this folder and use the banner
+or the floating toggle at the edge of the page to switch between the
+three review modes.
+
+The paper is hidden by default and reads as a clean page. Add
+`?review=view` to the address to see every reviewer's reviews side by side
+with the paper, or `?review=write` to sign in with GitHub and write one.
 
 ## Method
 
-Lorem ipsum dolor sit amet, consectetur adipiscing elit.
+Each paragraph, list, equation, table, callout and code block is a
+referenceable passage. In write mode, click a passage to add a comment
+card for it; the cards for the current section are shown next to the paper.
+
+Lorem ipsum dolor sit amet, consectetur adipiscing elit. Integer posuere
+erat a ante venenatis dapibus posuere velit aliquet.
 
 ## Results
 
@@ -47,3 +57,14 @@ fit <- lm(y ~ x)
 ## Discussion
 
 Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris.
+
+Scroll through the sections in view mode: the panel follows the section
+you are reading, and the "grouped by passage" tab collects every
+reviewer's comments on each passage.
+
+## Conclusion
+
+Duis aute irure dolor in reprehenderit in voluptate velit esse cillum
+dolore eu fugiat nulla pariatur. Write a summary, a recommendation and a
+competing-interests declaration, check the preview, and submit to post
+the review as a GitHub Discussion.

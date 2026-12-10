@@ -1,10 +1,11 @@
 project:
   type: default
 
-reviewer:
+opr:
   repo: mitchelloharawild/quarto-reviewer-test
   repo-id: 1481318755
+  category: General
   version: "0.1"
 
 filters:
-  - reviewer
+  - opr
