@@ -2,7 +2,7 @@ project:
   type: default
 
 opr:
-  repo: mitchelloharawild/quarto-reviewer-test
+  repo: mitchelloharawild/quarto-opr-test
   repo-id: 1481318755
   category: General
   version: "0.1"
