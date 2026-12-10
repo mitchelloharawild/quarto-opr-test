@@ -7,18 +7,17 @@ local DEFAULT_SERVICE = "https://opr.nectric.com.au"
 local DEFAULT_CLIENT_ID = "Iv23li95X3wV9nPUqBjh"  -- its GitHub App (Open Peer Review)
 local DEFAULT_CATEGORY = "General"
 
+-- Strings for the banner as rendered, before review.js loads the index.
+-- `opr: strings:` overrides them; review.js shares the same keys.
 local S = {
   bannerLabel = "Peer review",
   bannerTitle = "Open peer review",
-  stateOpen = "Open for review",
-  stateClosed = "Closed",
-  reviewsLink = "Reviews on GitHub",
-  bannerBodyOpen = "This paper is open to public review. Reviews are posted as GitHub Discussions in {repo}.",
-  bannerBodyClosed = "This paper is not taking new reviews. Earlier reviews are in GitHub Discussions in {repo}.",
-  ctaTitle = "Review this paper",
-  ctaBody = "Sign in with GitHub to write a review. Your review is posted publicly under your GitHub account.",
-  ctaButton = "Write a review",
+  stateChecking = "Checking reviews…",
+  historyLink = "Review history",
+  writeReview = "Write a review",
 }
+-- Keys these strings had before, still honoured when overridden.
+local OLD_KEYS = { historyLink = "reviewsLink", writeReview = "ctaButton" }
 
 local ICON_REVIEW = '<svg class="rv-banner-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
   .. '<path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z"/><path d="m9 15 2 2 4-4"/></svg>'
@@ -28,10 +27,6 @@ local str = pandoc.utils.stringify
 
 local function esc(s)
   return (tostring(s):gsub("[&<>\"]", { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;", ['"'] = "&quot;" }))
-end
-
-local function fill(s, vars)
-  return (s:gsub("{(%w+)}", function(k) return vars[k] or ("{" .. k .. "}") end))
 end
 
 -- A metadata value as a Lua string, or nil when absent or empty.
@@ -54,6 +49,183 @@ end
 -- GitHub's category slug: lowercase, runs of other characters become "-".
 local function slug(name)
   return (name:lower():gsub("[^%w]+", "-"):gsub("^-+", ""):gsub("-+$", ""))
+end
+
+-- Built-in assessment scales: one question and its terms, best first, each
+-- with what it means. The single source for the form and the review metadata.
+local BUILTIN_SCALES = {
+  soundness = {
+    label = "Soundness",
+    question = "Do the data and analysis support the main claims, stated with appropriate certainty?",
+    terms = {
+      { "Compelling", "Rigorous beyond the field's usual standard; claims are carefully hedged." },
+      { "Convincing", "Appropriate methods that clearly support the claims." },
+      { "Solid", "Broadly supports the claims, with minor weaknesses." },
+      { "Incomplete", "Supports the main claims only in part, or overstates them." },
+      { "Inadequate", "Does not support the main claims." },
+    },
+  },
+  contribution = {
+    label = "Contribution",
+    question = "What does it add, relative to existing work and to its own stated aims?",
+    terms = {
+      { "Substantial", "Changes how others will approach the problem." },
+      { "Clear", "A definite advance, replication or negative result others should know about." },
+      { "Useful", "Adds something of value to a narrower audience." },
+      { "Marginal", "Little beyond what is already known." },
+      { "Not evident", "The paper does not establish what it adds." },
+    },
+  },
+  openness = {
+    label = "Openness",
+    question = "Can others check and reuse the work?",
+    terms = {
+      { "Reproduced", "The reviewer re-ran the analysis and obtained the reported results." },
+      { "Reproducible", "Code and data are shared and run; results not fully regenerated." },
+      { "Available", "Code and data are shared but were not run in review." },
+      { "Partial", "Some materials needed to check the work are missing." },
+      { "Closed", "Materials are not shared, or not shareable without explanation." },
+    },
+  },
+  clarity = {
+    label = "Clarity",
+    question = "Can a reader in the field follow it and apply it?",
+    terms = {
+      { "Exemplary", "A model of clear writing and presentation." },
+      { "Clear", "Easy to follow; figures support the text." },
+      { "Adequate", "Followable with some effort." },
+      { "Hard to follow", "Key steps or definitions are missing or confusing." },
+      { "Unclear", "The main argument cannot be followed." },
+    },
+  },
+  ["elife-significance"] = {
+    label = "Significance",
+    question = "How significant are the findings?",
+    terms = {
+      { "Landmark", "Profound implications, expected to have widespread influence." },
+      { "Fundamental", "Substantially advances understanding." },
+      { "Important", "Implications beyond a single subfield." },
+      { "Valuable", "Implications for a subfield." },
+      { "Useful", "Focused importance and scope." },
+    },
+  },
+  ["elife-evidence"] = {
+    label = "Strength of evidence",
+    question = "How strong is the support for the claims?",
+    terms = {
+      { "Exceptional", "Exemplary use of methods; sets a new standard." },
+      { "Compelling", "Rigorous methods that go beyond the current state of the art." },
+      { "Convincing", "Appropriate and validated methods in line with the current state of the art." },
+      { "Solid", "Broadly supports the claims, with minor weaknesses." },
+      { "Incomplete", "Main claims only partially supported." },
+      { "Inadequate", "Fails to support the main claims." },
+    },
+  },
+}
+local DEFAULT_SCALES = { "soundness", "contribution" }
+local MIN_TERMS, MAX_TERMS = 3, 6
+
+-- A scale as written to the page config: terms get a key, a slug of the term.
+local function scale_out(id, label, question, terms)
+  local out, seen = {}, {}
+  for i, t in ipairs(terms) do
+    local key = slug(t[1])
+    if key == "" then key = "term-" .. i end
+    if seen[key] then
+      return nil, "two terms share the key `" .. key .. "`"
+    end
+    seen[key] = true
+    out[i] = { key = key, label = t[1], means = t[2] }
+  end
+  return { id = id, label = label, question = question, terms = out }
+end
+
+local function builtin_scale(id)
+  local b = BUILTIN_SCALES[id]
+  return scale_out(id, b.label, b.question, b.terms)
+end
+
+local function custom_scale(m, n)
+  local where = "opr: scales: item " .. n
+  local id = text(m.id)
+  if not id then return nil, where .. " has no `id`" end
+  where = "opr: scale `" .. id .. "`"
+  if not id:match("^[a-z][a-z0-9-]*$") then
+    return nil, where .. ": an id is lowercase letters, digits and dashes, starting with a letter"
+  end
+  if BUILTIN_SCALES[id] then
+    return nil, where .. " is a built-in scale; give it only by name, or choose another id"
+  end
+  local label = text(m.label)
+  if not label then
+    quarto.log.warning(where .. " has no `label`; using its id")
+    label = id
+  end
+  local question = text(m.question)
+  if not question then quarto.log.warning(where .. " has no `question`; one is recommended") end
+  local list = m.terms
+  if pandoc.utils.type(list) ~= "List" then return nil, where .. " needs a list of `terms`" end
+  if #list < MIN_TERMS or #list > MAX_TERMS then
+    return nil, where .. " has " .. #list .. " terms; give " .. MIN_TERMS .. " to " .. MAX_TERMS .. ", best first"
+  end
+  local terms, vague = {}, false
+  for i, t in ipairs(list) do
+    local term, means
+    if pandoc.utils.type(t) == "table" then
+      term, means = text(t.term), text(t.means)
+    else
+      term = text(t)
+    end
+    if not term then return nil, where .. ": term " .. i .. " has no `term`" end
+    if not means then vague = true end
+    terms[i] = { term, means }
+  end
+  if vague then
+    quarto.log.warning(where .. ": give every term a `means`, a one-line definition")
+  end
+  local s, err = scale_out(id, label, question, terms)
+  if not s then return nil, where .. ": " .. err end
+  return s
+end
+
+-- `opr: scales:` resolved to a list of scales. Omitted: the default pair.
+-- `[]`: none. A bad entry is skipped with a warning.
+local function scales(v)
+  if v == nil then
+    local out = {}
+    for _, id in ipairs(DEFAULT_SCALES) do out[#out + 1] = builtin_scale(id) end
+    return out
+  end
+  local t = pandoc.utils.type(v)
+  local list = t == "List" and v or { v }
+  local out, seen = {}, {}
+  for n, item in ipairs(list) do
+    local s, err
+    if pandoc.utils.type(item) == "table" then
+      s, err = custom_scale(item, n)
+    else
+      local name = text(item)
+      if name and BUILTIN_SCALES[name] then
+        s = builtin_scale(name)
+      else
+        local names = {}
+        for k in pairs(BUILTIN_SCALES) do names[#names + 1] = k end
+        table.sort(names)
+        err = "opr: scales: `" .. tostring(name) .. "` is not a built-in scale (built-ins: "
+          .. table.concat(names, ", ") .. ")"
+      end
+    end
+    if s and seen[s.id] then
+      s, err = nil, "opr: scale `" .. s.id .. "` is listed twice"
+    end
+    if s then
+      seen[s.id] = true
+      out[#out + 1] = s
+    else
+      quarto.log.warning(err .. "; skipping it")
+    end
+  end
+  return out
 end
 
 local function git_commit()
@@ -113,7 +285,11 @@ local function config(meta)
     clientId = text(r["client-id"]) or DEFAULT_CLIENT_ID,
     open = open,
     guide = text(r.guide),
+    -- A code of conduct reviewers confirm they have read before posting.
+    conduct = text(r.conduct),
     strings = next(strings) and strings or nil,
+    -- Assessment scales for the review form, in the order given.
+    scales = scales(r.scales),
     paper = {
       title = text(meta.title) or text(meta.pagetitle) or "",
       file = input_file(),
@@ -124,25 +300,28 @@ local function config(meta)
   }
 end
 
+-- The neutral banner: status line, "Review history" and the write button.
+-- It claims nothing about the reviews; review.js fills in the state once the
+-- index answers. Without JavaScript the links still work.
 local function banner(c)
-  local s = setmetatable(c.strings or {}, { __index = S })
-  local state = c.open and "open" or "closed"
+  local over = c.strings or {}
+  local function s(k)
+    return over[k] or (OLD_KEYS[k] and over[OLD_KEYS[k]]) or S[k]
+  end
   local link = "https://github.com/" .. c.repo .. "/discussions/categories/" .. slug(c.category)
   local head = '<div class="rv-banner-head">' .. ICON_REVIEW
-    .. '<span class="rv-banner-title">' .. esc(s.bannerTitle) .. "</span>"
-    .. '<span class="rv-banner-state" data-state="' .. state .. '">' .. esc(c.open and s.stateOpen or s.stateClosed) .. "</span>"
-    .. '<a class="rv-original" href="' .. esc(link) .. '">' .. esc(s.reviewsLink) .. "</a></div>"
-  local body = '<p class="rv-banner-people">'
-    .. esc(fill(c.open and s.bannerBodyOpen or s.bannerBodyClosed, { repo = c.repo })) .. "</p>"
-  local cta = ""
+    .. '<span class="rv-banner-title">' .. esc(s("bannerTitle")) .. "</span>"
+    .. '<span class="rv-banner-state" data-state="loading">' .. esc(s("stateChecking")) .. "</span></div>"
+  local write = ""
   if c.open then
-    cta = '<div class="rv-banner-cta"><div class="rv-banner-cta-text"><strong>' .. esc(s.ctaTitle) .. "</strong>"
-      .. "<span>" .. esc(s.ctaBody) .. "</span></div>"
-      .. '<a class="rv-review-toggle rv-banner-button" href="?review=1">' .. ICON_GITHUB
-      .. '<span class="rv-toggle-text">' .. esc(s.ctaButton) .. "</span></a></div>"
+    write = '<a class="rv-review-toggle rv-banner-button" href="?review=1">' .. ICON_GITHUB
+      .. '<span class="rv-toggle-text">' .. esc(s("writeReview")) .. "</span></a>"
   end
-  return '<section class="rv-banner" data-state="' .. state .. '" aria-label="' .. esc(s.bannerLabel) .. '">'
-    .. '<div class="rv-banner-main">' .. head .. body .. "</div>" .. cta .. "</section>"
+  local actions = '<div class="rv-banner-actions">'
+    .. '<a class="rv-banner-history" href="' .. esc(link) .. '">' .. esc(s("historyLink")) .. "</a>"
+    .. '<span class="rv-banner-spacer"></span>' .. write .. "</div>"
+  return '<section class="rv-banner" data-state="loading" aria-label="' .. esc(s("bannerLabel")) .. '">'
+    .. '<div class="rv-banner-main">' .. head .. actions .. "</div></section>"
 end
 
 -- Referenceable blocks: `rv-block`, an id from a hash of the block's text, and
