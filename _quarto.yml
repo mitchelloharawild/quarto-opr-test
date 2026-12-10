@@ -1,6 +1,8 @@
 project:
   type: default
 
+# Sign-in and the review index use the defaults: the service at
+# https://opr.nectric.com.au and its Open Peer Review GitHub App.
 opr:
   repo: mitchelloharawild/quarto-opr-test
   repo-id: 1481318755
